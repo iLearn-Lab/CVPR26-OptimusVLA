@@ -14,6 +14,8 @@ from openpi.policies import policy_config as _policy_config
 from openpi.serving import websocket_policy_server
 from openpi.task_head.local_consistency_memory import LocalConsistencyMemory
 from openpi.task_head.memory_init import MemoryInitProvider
+from openpi.task_head.session_policy import ProgressAwarePolicy
+from openpi.task_head.session_policy import clear_runtime_state as _clear_runtime_state
 from openpi.task_head.task_head_mlp import TaskHeadMLP
 from openpi.training import config as _config
 
@@ -153,15 +155,6 @@ def _load_task_head(path: str, device: str) -> TaskHeadMLP:
     return head.eval().float().to(device)
 
 
-def _clear_runtime_state(model) -> None:
-    model.memory_session = None
-    model._sample_call_count = 0
-    model._external_progress = 0.0
-    for attr in ("_last_action_chunk", "_lcm_prev_chunk", "_lcm_h"):
-        if hasattr(model, attr):
-            setattr(model, attr, None)
-
-
 def _attach_runtime_helpers(model, args: Args) -> None:
     def set_progress(progress: float) -> None:
         model._external_progress = float(max(0.0, min(1.0, progress)))
@@ -261,41 +254,13 @@ def _inject_gpm_lcm(model, args: Args) -> None:
         model.debug_lcm = False
 
 
-class ProgressAwarePolicy:
-    """Submit per-episode progress to the underlying PyTorch model before inference."""
-
-    def __init__(self, base_policy: _policy.Policy):
-        self._base = base_policy
-
-    @property
-    def _model(self):
-        return self._base._model
-
-    @property
-    def metadata(self):
-        return self._base.metadata
-
-    def infer(self, element: dict):
-        reset_flag = element.pop("episode_reset", None)
-        if reset_flag and hasattr(self._model, "reset_memory_session"):
-            self._model.reset_memory_session()
-
-        progress = element.pop("progress", None)
-        if getattr(self._model, "progress_mode", "client") == "client" and progress is not None:
-            if hasattr(self._model, "set_progress"):
-                self._model.set_progress(float(progress))
-
-        return self._base.infer(element)
-
-
 def main(args: Args) -> None:
     policy = create_policy(args)
+    _inject_gpm_lcm(policy._model, args)
+    policy = ProgressAwarePolicy(policy)
     policy_metadata = policy.metadata
     if args.record:
         policy = _policy.PolicyRecorder(policy, "policy_records")
-
-    _inject_gpm_lcm(policy._model, args)
-    policy = ProgressAwarePolicy(policy)
 
     hostname = socket.gethostname()
     local_ip = socket.gethostbyname(hostname)

@@ -10,6 +10,7 @@ import os
 import pathlib
 import time
 from typing import Any
+import uuid
 
 from libero.libero import benchmark
 from libero.libero import get_libero_path
@@ -63,6 +64,9 @@ def eval_libero(args: Args) -> None:
     num_tasks_in_suite = task_suite.n_tasks
     max_steps = _max_steps_for_suite(args.task_suite_name)
     client = _websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
+    if client.get_server_metadata().get("optimusvla_session_protocol") != 1:
+        raise RuntimeError("Update the policy server and client together to enable isolated episode state.")
+    client_id = uuid.uuid4().hex
 
     safe_append(
         args.log_file,
@@ -70,6 +74,7 @@ def eval_libero(args: Args) -> None:
             "ts": _now_str(),
             "event": "process_start",
             "pid": os.getpid(),
+            "client_id": client_id,
             "task_suite": args.task_suite_name,
             "port": args.port,
             "seed": args.seed,
@@ -115,6 +120,7 @@ def eval_libero(args: Args) -> None:
                         executed_steps = max(0, t - args.num_steps_wait)
                         progress = float(np.clip(executed_steps / max_steps, 0.0, 1.0))
                         element = {
+                            "client_id": client_id,
                             "observation/image": image,
                             "observation/wrist_image": wrist_image,
                             "observation/state": np.concatenate(
@@ -152,6 +158,7 @@ def eval_libero(args: Args) -> None:
             total_episodes += 1
             logging.info("Success: %s", done)
             logging.info("Episodes: %d Successes: %d Rate: %.1f%%", total_episodes, total_successes, 100.0 * total_successes / total_episodes)
+            client.infer({"client_id": client_id, "episode_end": True})
 
         logging.info("Task success rate: %.4f", float(task_successes) / float(task_episodes))
         logging.info("Current total success rate: %.4f", float(total_successes) / float(total_episodes))
@@ -173,18 +180,16 @@ def eval_libero(args: Args) -> None:
 
 
 def _max_steps_for_suite(task_suite_name: str) -> int:
-    match task_suite_name:
-        case "libero_spatial":
-            return 220
-        case "libero_object":
-            return 280
-        case "libero_goal":
-            return 300
-        case "libero_10":
-            return 520
-        case "libero_90":
-            return 400
-    raise ValueError(f"Unknown task suite: {task_suite_name}")
+    max_steps = {
+        "libero_spatial": 220,
+        "libero_object": 280,
+        "libero_goal": 300,
+        "libero_10": 520,
+        "libero_90": 400,
+    }
+    if task_suite_name not in max_steps:
+        raise ValueError(f"Unknown task suite: {task_suite_name}")
+    return max_steps[task_suite_name]
 
 
 def _get_libero_env(task, resolution: int, seed: int):
